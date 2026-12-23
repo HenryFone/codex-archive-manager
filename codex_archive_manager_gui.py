@@ -404,9 +404,7 @@ def lock_status(t, lock_path):
         return {
             "state": "held",
             "label": "被其他窗口占用·可临时挪锁归档",
-            "detail": "这个会话正被一个 Codex 窗口/进程占用写锁。"
-                      "点“仍要归档”后，程序会先备份并把锁临时改名挪开，"
-                      "调用官方归档，再把锁放回原位；不会关闭你的窗口。",
+            "detail": "另一窗口正占用写锁；若任务仍在运行或不确定请取消，确认任务结束后再操作。",
             "unlockable": False, "held": True, "can_park": True, "lock_age": lock_age,
         }
     if held is None:
@@ -422,8 +420,7 @@ def lock_status(t, lock_path):
         return {
             "state": "orphan",
             "label": "残留锁·会话文件缺失",
-            "detail": "锁没被进程占用，但数据库里记录的会话文件不在。"
-                      "可以先点“仅解锁”把残留锁清掉（会备份）。",
+            "detail": "无进程占用但对应会话文件缺失，无法确认任务是否已结束，处理前请先自行核实并备份。",
             "unlockable": True, "held": False, "lock_age": lock_age,
         }
     try:
@@ -435,17 +432,15 @@ def lock_status(t, lock_path):
         return {
             "state": "busy",
             "label": "最近一次记录是开始·锁不可动",
-            "detail": "会话文件最后一个关键事件是 task_started，看起来还在跑或上次异常结束。"
-                      "为安全起见不解锁；可以等 2 分钟后再刷新，仍显示此状态再点“强制归档”。",
+            "detail": "最后关键事件为 task_started，会话可能仍在运行或已异常中断；当前不提供强制按钮，且不能保证等待两分钟后即可操作，请勿操作仍在运行的会话。",
             "unlockable": False, "held": False, "lock_age": lock_age,
         }
     if st == "UNKNOWN":
         if lock_age >= GRACE_SECONDS and rollout_age >= GRACE_SECONDS:
             return {
                 "state": "stale",
-                "label": "残留锁·状态未知（可强制归档）",
-                "detail": "锁没被进程占用，而且已经静置超过 2 分钟。"
-                          "可以点“强制归档”，程序会先备份残留锁再归档。",
+                "label": "旧锁残留（状态未知，不等于安全）",
+                "detail": "当前无进程占锁，且写锁与会话均已静置至少 120 秒，但仍无法确定任务状态，静置并不等于安全。若不确定请勿操作；确认任务已结束后，再使用界面中的“清理残留锁并归档”按钮处理，操作前会先备份旧锁。",
                 "unlockable": True, "held": False, "lock_age": lock_age,
             }
         return {
@@ -459,15 +454,14 @@ def lock_status(t, lock_path):
         return {
             "state": "settling",
             "label": "残留锁·刚活动过",
-            "detail": "会话已经跑完，但最近还在动（还剩约 %d 秒）。"
-                      "等一小会儿再刷新，就能安全清掉这把残留锁。" % int(wait + 0.5),
+            "detail": "锁或会话近期仍有活动，建议至少等待 %d 秒后再重新检查；等待结束后仍需自行确认状态，不保证届时可直接操作。" % int(wait + 0.5),
             "unlockable": False, "held": False, "lock_age": lock_age,
             "wait": int(wait + 0.5),
         }
     return {
         "state": "zombie",
-        "label": "残留锁·可安全解锁",
-        "detail": "会话已跑完、锁没被任何进程占用，是残留锁。解锁后归档就不会再报错。",
+        "label": "僵尸残留锁",
+        "detail": "当前无进程占用，最近关键事件为 task_complete 或 turn_aborted，且锁与会话均已静置至少 120 秒；仍建议确认任务不会再写入后再处理。",
         "unlockable": True, "held": False, "lock_age": lock_age,
     }
 

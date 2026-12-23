@@ -125,8 +125,8 @@ button.refresh.loading .ico{animation:spin .7s linear infinite}
     <div class="chip">全部 <b id="s-all">0</b></div>
     <div class="chip">未归档 <b id="s-active">0</b></div>
     <div class="chip">已归档 <b id="s-arch">0</b></div>
-    <div class="chip warn" title="会话已跑完但锁没释放，清理后归档不再报错">僵尸锁 <b id="s-zombie">0</b></div>
-    <div class="chip danger" title="正在运行的会话，锁不能动">运行中 <b id="s-busy">0</b></div>
+    <div class="chip warn" title="统计当前所有可解锁候选，除 zombie 外还可能包含状态未知的 stale 与文件缺失的 orphan，并非全部确认已结束，且不受当前筛选或列表视图限制。">可解锁候选 <b id="s-zombie">0</b></div>
+    <div class="chip danger" title="仅知末条关键事件为 task_started，会话可能仍在运行或已异常中断，且不保证任务只是刚启动，请勿清理或直接归档。">运行中 <b id="s-busy">0</b></div>
     <div class="chip held" title="正被 Codex 窗口占用；可临时挪开写锁完成归档，不需要关闭窗口">被占用·可挪锁归档 <b id="s-held">0</b></div>
   </div>
 
@@ -149,8 +149,8 @@ button.refresh.loading .ico{animation:spin .7s linear infinite}
   <div class="bar2">
     <button id="open-viewer" title="打开 Sessions Viewer：只读浏览 / 搜索 / 统计会话"><span class="vieweye"></span>会话查看器</button>
     <span class="sep"></span>
-    <button id="unlock-zombies" title="把已跑完、且没有进程占用的残留锁清掉">一键清理残留锁</button>
-    <button id="archive-zombies" title="清理所有已跑完会话的残留锁并归档；被占用的会自动跳过" class="primary">清理残留锁并归档</button>
+    <button id="unlock-zombies" title="点击后无二次确认，直接清理当前可解锁候选的残留锁，范围可含已归档会话及状态未知、文件缺失的候选；建议先自行备份，有任何不确定请勿点击。">一键清理残留锁</button>
+    <button id="archive-zombies" title="批量操作前会弹出确认，先备份并删除残留锁再调用官方 CLI，自动跳过已归档和受保护会话；范围包含全部可解锁候选，勿按筛选或列表推断，不确定请勿操作。" class="primary">清理残留锁并归档</button>
     <span class="sep"></span>
     <button id="backup">备份</button>
     <button id="open-exports" class="ghost">导出文件夹</button>
@@ -158,7 +158,7 @@ button.refresh.loading .ico{animation:spin .7s linear infinite}
 
   <div class="legend">
     <span><i class="g"></i>正常，可直接归档</span>
-    <span><i class="y"></i>残留锁，可清理后归档</span>
+    <span><i class="y"></i>残留锁：无占用且未必已结束</span>
     <span><i class="o"></i>被其他窗口占用，可临时挪锁归档</span>
     <span><i class="p"></i>当前对话，受保护</span>
   </div>
@@ -218,7 +218,7 @@ function badge(d){
   const l = d.lock || {};
   if(d.protected) return '<span class="badge protected" title="'+esc(l.detail)+'">当前对话·受保护</span>';
   if(l.state==="held") return '<span class="badge held" title="'+esc(l.detail)+'">被其他窗口占用</span>';
-  if(l.state==="zombie") return '<span class="badge zombie" title="'+esc(l.detail)+'">残留锁·可安全解锁</span>';
+  if(l.state==="zombie") return '<span class="badge zombie" title="'+esc(l.detail)+'">僵尸残留锁</span>';
   if(l.state==="stale") return '<span class="badge stale" title="'+esc(l.detail)+'">残留锁·状态未知</span>';
   if(l.state==="busy") return '<span class="badge busy" title="'+esc(l.detail)+'">最近一次记录是开始</span>';
   if(l.state==="settling") return '<span class="badge settling" title="'+esc(l.detail)+'">刚活动过·再等'+(l.wait||"")+'秒</span>';
@@ -368,7 +368,7 @@ $("#list").addEventListener("click", async e=>{
   if(op==="archive"){
     r = await api("/api/archive",{id});
   }else if(op==="archive-held"){
-    const ok = await confirmBox("仍要归档（临时挪开写锁）", "这个会话正被其他 Codex 窗口占用。\n\n程序会：\n1. 备份这把锁；\n2. 临时把锁改名挪开；\n3. 调用官方归档；\n4. 把锁原样放回。\n\n不会关闭窗口、不会结束进程。归档后这个会话会从当前列表消失。\n\n确定继续吗？", "仍要归档");
+    const ok = await confirmBox("仍要归档（临时挪开写锁）", "写锁正被占用。继续执行仍要归档会先将写锁备份至脚本旁 backup 目录并暂移（读不了锁时仅留空标记），随后调用官方 CLI 归档且过程不主动关窗；归档成功不会放回旧锁，失败时会尝试恢复，但检查新锁与恢复之间存在时间差，并发写入时有覆盖新锁的风险，无法保证安全。没有任何状态能保证任务真的结束，若未确认任务结束且不再写入或有任何不确定，建议取消。是否继续？", "仍要归档");
     if(!ok) return;
     r = await api("/api/archive",{id, held:true});
   }else if(op==="archive-force"){
@@ -422,8 +422,7 @@ $("#unlock-zombies").addEventListener("click", async()=>{
   toast(r.message||"?", r.ok?"ok":"err"); if(r.refresh) refresh();
 });
 $("#archive-zombies").addEventListener("click", async()=>{
-  const ok = await confirmBox("清理残留锁并归档", "会清理所有【已跑完、且没有进程占用】的残留锁，然后归档。\
-正在运行或被窗口占用的会话会自动跳过。继续吗？", "开始");
+  const ok = await confirmBox("清理残留锁并归档", "即将对当前所有可解锁候选执行清理残留锁并归档，范围可能包含状态不明的记录、会话文件缺失的记录以及仅按记录和时间推断的僵尸残留锁，没有任何状态能保证所有任务均已结束。本操作作用范围不受当前筛选或列表视图影响，执行时会自动跳过已归档和受保护的会话。建议先自行备份，如有任何不确定请取消。是否继续？", "开始");
   if(!ok) return;
   const r = await api("/api/archive-all-zombies",{});
   toast(r.message||"?", r.ok?"ok":"err"); if(r.refresh) refresh();
